@@ -87,6 +87,12 @@ PACKETSHARE_PASSWORD=
 WIPTER_EMAIL=
 WIPTER_PASSWORD=
 
+# IdlePay Enrollment Key
+# Get it from https://app.idlepay.io/devices -> Enrollment Keys -> Create
+# Enabling IdlePay proxy mode will run all http and socks5 proxies in a single container
+IDLEPAY_KEY=
+IDLEPAY_PROXY_MODE=false
+
 # URnetwork Auth Token
 # Place the token between single quotes
 # Run the script within 1 minute after copying the token
