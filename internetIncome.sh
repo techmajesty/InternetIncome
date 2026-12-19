@@ -47,6 +47,7 @@ chrome_containers_file="chromecontainers.txt"
 adnade_containers_file="adnadecontainers.txt"
 bitping_data_folder="bitping-data"
 urnetwork_data_folder="urnetwork-data"
+idlepay_data_folder="idlepay-data"
 firefox_data_folder="firefoxdata"
 firefox_profile_data="firefoxprofiledata"
 firefox_profile_zipfile="firefoxprofiledata.zip"
@@ -64,11 +65,12 @@ dns_resolver_file="resolv.conf"
 earn_fm_config_file="earnfm_config.json"
 connection_state_file="connection_state.txt"
 ur_proxies_file="ur_proxies.txt"
+idlepay_proxies_file="idlepay_proxies.txt"
 ur_data_proxies_file="$urnetwork_data_folder/data/.urnetwork/proxy"
 required_files=($banner_file $properties_file $firefox_profile_zipfile $restart_file $generate_device_ids_file)
-files_to_be_removed=($dns_resolver_file $cloudflare_file $container_names_file $subnets_file $networks_file $mysterium_file $ebesucher_file $adnade_file $firefox_containers_file $chrome_containers_file $adnade_containers_file $custom_chrome_file $custom_firefox_file $uprock_file $earn_fm_config_file $connection_state_file $ur_proxies_file $ur_data_proxies_file)
+files_to_be_removed=($dns_resolver_file $cloudflare_file $container_names_file $subnets_file $networks_file $mysterium_file $ebesucher_file $adnade_file $firefox_containers_file $chrome_containers_file $adnade_containers_file $custom_chrome_file $custom_firefox_file $uprock_file $earn_fm_config_file $connection_state_file $ur_proxies_file $ur_data_proxies_file $idlepay_proxies_file)
 folders_to_be_removed=($firefox_data_folder $firefox_profile_data $adnade_data_folder $chrome_data_folder $chrome_profile_data $earnapp_data_folder $dns_resolver_file)
-back_up_folders=($titan_data_folder $bitping_data_folder $urnetwork_data_folder $traffmonetizer_data_folder $mysterium_data_folder $custom_chrome_data_folder $custom_firefox_data_folder)
+back_up_folders=($titan_data_folder $bitping_data_folder $urnetwork_data_folder $traffmonetizer_data_folder $mysterium_data_folder $custom_chrome_data_folder $custom_firefox_data_folder $idlepay_data_folder)
 back_up_files=($proxyrack_file $earnapp_file)
 restricted_ports=(1 7 9 11 13 15 17 19 20 21 22 23 25 37 42 43 53 69 77 79 87 95 101 102 103 104 109 110 111 113 115 117 119 123 135 137 139 143 161 179 389 427 465 512 513 514 515 526 530 531 532 540 548 554 556 563 587 601 636 993 995 1719 1720 1723 2049 3659 4045 5060 5061 6000 6566 6665 6666 6667 6668 6669 6697 10080)
 container_pulled=false
@@ -360,7 +362,7 @@ start_containers() {
       custom_chrome_port="-p $custom_chrome_first_port:3200 "
     fi
 
-    if [[ $WIPTER_EMAIL && $WIPTER_PASSWORD ]]; then
+    if [[ ($WIPTER_EMAIL && $WIPTER_PASSWORD) || $IDLEPAY_KEY ]]; then
       HOST_NAME="--hostname $DEVICE_NAME$i"
     fi
 
@@ -950,6 +952,63 @@ start_containers() {
   else
     if [[ "$container_pulled" == false && "$ENABLE_LOGS" == true ]]; then
       echo -e "${RED}Traffmonetizer Token is not configured. Ignoring Traffmonetizer..${NOCOLOUR}"
+    fi
+  fi
+
+  # Starting IdlePay container
+  if [[ $IDLEPAY_KEY ]]; then
+    if [ "$container_pulled" = false ]; then
+      sudo docker pull ghcr.io/idlepay/idlepay:latest
+      if [ "$IDLEPAY_PROXY_MODE" = true ]; then
+        if [ ! -f "$proxies_file" ]; then
+          echo -e "${RED}Proxies file $proxies_file does not exist. Exiting..${NOCOLOUR}"
+          exit 1
+        fi
+        # Start from an empty file so proxies are never duplicated across runs
+        : > "$idlepay_proxies_file"
+        # IdlePay accepts only http and socks5 proxies, without the protocol prefix:
+        # host:port:user:pass, user:pass@host:port or host:port
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          line=$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          [[ -z "$line" || "$line" == \#* ]] && continue
+          if [[ "$line" == http://* || "$line" == socks5://* ]]; then
+            # Remove the protocol, keep the rest (credentials, host, port) untouched
+            echo "${line#*://}" >> "$idlepay_proxies_file"
+          else
+            # Print only the protocol so credentials are not leaked to the console
+            echo -e "${YELLOW}Skipping proxy with unsupported protocol '${line%%://*}' for IdlePay (only http and socks5 are supported).${NOCOLOUR}"
+          fi
+        done < "$proxies_file"
+        if [ ! -s "$idlepay_proxies_file" ]; then
+          echo -e "${RED}No http or socks5 proxies found in $proxies_file for IdlePay. Exiting..${NOCOLOUR}"
+          exit 1
+        fi
+        # Share the VPS's own connection as well only if both proxies and direct connection are enabled
+        local IDLEPAY_DIRECT_MODE="off"
+        if [[ "$USE_PROXIES" = true && "$USE_DIRECT_CONNECTION" = true ]]; then
+          IDLEPAY_DIRECT_MODE="on"
+        fi
+        # Create IdlePay proxy-mode folder
+        mkdir -p $PWD/$idlepay_data_folder/data-proxy
+        sudo chmod -R 777 $PWD/$idlepay_data_folder/data-proxy
+        docker_parameters=($LOGS_PARAM $DNS_VOLUME $MAX_MEMORY_PARAM $MEMORY_RESERVATION_PARAM $MEMORY_SWAP_PARAM $CPU_PARAM --mount type=bind,source=$PWD/$idlepay_data_folder/data-proxy,target=/etc/idlepay --mount type=bind,source=$PWD/$idlepay_proxies_file,target=/proxies.txt,readonly --hostname $DEVICE_NAME$i -e IDLEPAY_KEY=$IDLEPAY_KEY -e IDLEPAY_DIRECT=$IDLEPAY_DIRECT_MODE ghcr.io/idlepay/idlepay:latest)
+        execute_docker_command "IdlePay" "idlepay$UNIQUE_ID$i" "${docker_parameters[@]}"
+      fi
+    fi
+    if [ "$IDLEPAY_PROXY_MODE" != true ]; then
+      # Create IdlePay folder
+      mkdir -p $PWD/$idlepay_data_folder/data$i
+      sudo chmod -R 777 $PWD/$idlepay_data_folder/data$i
+      local IDLEPAY_HOST_NAME=""
+      if [[ "$NETWORK_TUN" == --network=multi* || -z "$proxy" ]]; then
+        IDLEPAY_HOST_NAME="--hostname $DEVICE_NAME$i"
+      fi
+      docker_parameters=($IDLEPAY_HOST_NAME $LOGS_PARAM $DNS_VOLUME $MAX_MEMORY_PARAM $MEMORY_RESERVATION_PARAM $MEMORY_SWAP_PARAM $CPU_PARAM $NETWORK_TUN --mount type=bind,source=$PWD/$idlepay_data_folder/data$i,target=/etc/idlepay -e IDLEPAY_KEY=$IDLEPAY_KEY ghcr.io/idlepay/idlepay:latest)
+      execute_docker_command "IdlePay" "idlepay$UNIQUE_ID$i" "${docker_parameters[@]}"
+    fi
+  else
+    if [[ "$container_pulled" == false && "$ENABLE_LOGS" == true ]]; then
+      echo -e "${RED}IdlePay Key is not configured. Ignoring IdlePay..${NOCOLOUR}"
     fi
   fi
 
