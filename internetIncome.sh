@@ -235,6 +235,46 @@ execute_docker_command() {
   fi
 }
 
+# Check if tun container is required
+# Every app below runs per proxy line (or uses the first line's tunnel) and needs
+# a tun container per proxy line. IdlePay proxy mode runs one container that reads
+# every proxy itself, so it is the only app that doesn't need them.
+# Keep this list in sync with the apps in start_containers.
+is_tun_required() {
+  [[ "$MYSTERIUM" = true ]] && return 0
+  [[ "$UPROCK" = true ]] && return 0
+  [[ "$CUSTOM_FIREFOX" = true ]] && return 0
+  [[ "$CUSTOM_CHROME" = true ]] && return 0
+  [[ $EBESUCHER_USERNAME ]] && return 0
+  [[ $ADNADE_USERNAME ]] && return 0
+  [[ $BITPING_EMAIL && $BITPING_PASSWORD ]] && return 0
+  [[ $REPOCKET_EMAIL && $REPOCKET_API ]] && return 0
+  [[ $TRAFFMONETIZER_TOKEN ]] && return 0
+  [[ $IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" != true ]] && return 0
+  [[ $UR_AUTH_TOKEN ]] && return 0
+  [[ $PACKETSHARE_EMAIL && $PACKETSHARE_PASSWORD ]] && return 0
+  [[ $GRASS_EMAIL && $GRASS_PASSWORD ]] && return 0
+  [[ $GRADIENT_EMAIL && $GRADIENT_PASSWORD ]] && return 0
+  [[ $EARN_FM_API ]] && return 0
+  [[ $PACKET_SDK_APP_KEY ]] && return 0
+  [[ $PROXYRACK_API ]] && return 0
+  [[ $PROXYBASE_ACCOUNT_ID ]] && return 0
+  [[ $IPROYALS_EMAIL && $IPROYALS_PASSWORD ]] && return 0
+  [[ $WIPTER_EMAIL && $WIPTER_PASSWORD ]] && return 0
+  [[ $HONEYGAIN_EMAIL && $HONEYGAIN_PASSWORD ]] && return 0
+  [[ $GAGANODE_TOKEN ]] && return 0
+  [[ $TITAN_HASH ]] && return 0
+  [[ $ANTGAIN_API_KEY ]] && return 0
+  [[ $PEER2PROFIT_EMAIL ]] && return 0
+  [[ $WIZARD_GAIN_EMAIL ]] && return 0
+  [[ $NP_COOKIE ]] && return 0
+  [[ $CASTAR_SDK_KEY ]] && return 0
+  [[ $PACKETSTREAM_CID ]] && return 0
+  [[ $PROXYLITE_USER_ID ]] && return 0
+  [[ "$EARNAPP" = true ]] && return 0
+  return 1
+}
+
 # Start all containers
 start_containers() {
 
@@ -976,7 +1016,11 @@ start_containers() {
             echo "${line#*://}" >> "$idlepay_proxies_file"
           else
             # Print only the protocol so credentials are not leaked to the console
-            echo -e "${YELLOW}Skipping proxy with unsupported protocol '${line%%://*}' for IdlePay (only http and socks5 are supported).${NOCOLOUR}"
+			local skipped_protocol="none"
+            if [[ "$line" == *://* ]]; then
+              skipped_protocol="${line%%://*}"
+            fi
+            echo -e "${YELLOW}Skipping proxy with unsupported protocol '$skipped_protocol' for IdlePay (only http and socks5 are supported).${NOCOLOUR}"
           fi
         done < "$proxies_file"
         if [ ! -s "$idlepay_proxies_file" ]; then
@@ -1608,6 +1652,11 @@ if [[ "$1" == "--startOnly" ]]; then
     i=`expr $i + 1`
     start_containers "$i" "$container"
   done
+  # IdlePay proxy mode as the only app has no tun containers to loop over
+  if grep -q "IDLEPAY_PROXY_MODE_ONLY" "$connection_state_file" && [ "$container_pulled" = false ]; then
+    i=`expr $i + 1`
+    start_containers "$i"
+  fi
   exit 1
 fi
 
@@ -1752,12 +1801,24 @@ if [[ "$1" == "--start" ]]; then
     if [ -z "${i}" ]; then
       i=0;
     fi
-    while IFS= read -r line || [ -n "$line" ]; do
-      if [[ "$line" =~ ^[^#].* ]]; then
+    if [[ $IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true ]] && ! is_tun_required; then
+      # IdlePay proxy mode is the only app. It reads every proxy itself,
+      # so no tun container is created per proxy line.
+      echo "IDLEPAY_PROXY_MODE_ONLY" >> $connection_state_file
+      echo -e "${GREEN}Only IdlePay proxy mode is enabled. Starting one IdlePay container for all proxies, without per-proxy tun containers..${NOCOLOUR}"
+      # Skip if the IdlePay container was already started (e.g. with USE_DIRECT_CONNECTION)
+      if [ "$container_pulled" = false ]; then
         i=`expr $i + 1`
-        start_containers "$i" "$line"
+        start_containers "$i"
       fi
-    done < $proxies_file
+    else
+      while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ ^[^#].* ]]; then
+          i=`expr $i + 1`
+          start_containers "$i" "$line"
+        fi
+      done < $proxies_file
+    fi
   fi
 
   if [[ $STATUS == 1 ]]; then
