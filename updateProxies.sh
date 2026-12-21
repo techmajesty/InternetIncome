@@ -7,6 +7,32 @@ tun_containers_file="tuncontainers.txt"
 updated_proxies_file="updatedproxies.txt"
 properties_file="properties.conf"
 
+idlepay_proxies_file="idlepay_proxies.txt"
+idlepay_new_proxies_file="idlepay_proxies.new"
+
+# Build the IdlePay proxy-mode list from proxies.txt.
+# Same filtering as internetIncome.sh --start: keep http and socks5 proxies
+# without the protocol prefix, skip everything else without printing credentials.
+build_idlepay_proxies() {
+  local output_file=$1
+  local line
+  local skipped_protocol
+  : > "$output_file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == http://* || "$line" == socks5://* ]]; then
+      echo "${line#*://}" >> "$output_file"
+    else
+      skipped_protocol="none"
+      if [[ "$line" == *://* ]]; then
+        skipped_protocol="${line%%://*}"
+      fi
+      echo "Skipping proxy with unsupported protocol '$skipped_protocol' for IdlePay (only http and socks5 are supported)."
+    fi
+  done < "$proxies_file"
+}
+
 if [ -f $tun_containers_file ]; then
   rm $tun_containers_file
 fi
@@ -56,6 +82,42 @@ done < $properties_file
 # Remove special characters ^M from proxies file
 sed -i 's/\r//g' $proxies_file
 
+# IdlePay proxy mode: one container reads all proxies from idlepay_proxies.txt
+idlepay_proxy_container=""
+if [[ $IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true ]]; then
+  for container in `cat $containers_file | grep ^idlepay`
+  do
+    if sudo docker inspect $container >/dev/null 2>&1; then
+      container_mounts=" `sudo docker inspect --format='{{range .Mounts}}{{.Destination}} {{end}}' $container` "
+      if [[ "$container_mounts" == *" /proxies.txt "* ]]; then
+        idlepay_proxy_container=$container
+      fi
+    fi
+  done
+fi
+
+if [[ $idlepay_proxy_container ]]; then
+  # Never leave the temporary list behind, whichever way the script exits
+  trap 'rm -f "$idlepay_new_proxies_file"' EXIT
+  # Build the new list first and keep the current one if no proxy is usable
+  build_idlepay_proxies "$idlepay_new_proxies_file"
+  if [ ! -s "$idlepay_new_proxies_file" ]; then
+    rm -f "$idlepay_new_proxies_file"
+    echo "No http or socks5 proxies found in $proxies_file for IdlePay. Exiting.."
+    exit 1
+  fi
+  # Without tun containers, IdlePay proxy mode is the only app: update its list and restart only its container
+  if ! grep -q '^tun' $containers_file; then
+    echo "Updating IdlePay proxies"
+    # Overwrite in place so the file mounted into the container keeps the same inode
+    cat "$idlepay_new_proxies_file" > "$idlepay_proxies_file"
+    rm -f "$idlepay_new_proxies_file"
+    echo "Restarting IdlePay container"
+    sudo docker restart $idlepay_proxy_container
+    exit 0
+  fi
+fi
+
 # Get tun containers and stop other containers
 for container in `cat $containers_file`
 do
@@ -97,6 +159,14 @@ done 3<$tun_containers_file 4<$updated_proxies_file
 else
   echo "Number of containers do not match proxies. Exiting.."
   exit 1
+fi
+
+# IdlePay proxy mode alongside tun containers: update its list before every container is restarted below
+if [[ $idlepay_proxy_container ]]; then
+  echo "Updating IdlePay proxies"
+  # Overwrite in place so the file mounted into the container keeps the same inode
+  cat "$idlepay_new_proxies_file" > "$idlepay_proxies_file"
+  rm -f "$idlepay_new_proxies_file"
 fi
 
 # Stop all containers
