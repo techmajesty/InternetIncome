@@ -258,7 +258,7 @@ is_tun_required() {
   [[ $EARN_FM_API ]] && return 0
   [[ $PACKET_SDK_APP_KEY ]] && return 0
   [[ $PROXYRACK_API ]] && return 0
-  [[ $PROXYBASE_ACCOUNT_ID ]] && return 0
+  [[ $PROXYBASE_ACCOUNT_ID && "$PROXYBASE_PROXY_MODE" != true ]] && return 0
   [[ $IPROYALS_EMAIL && $IPROYALS_PASSWORD ]] && return 0
   [[ $WIPTER_EMAIL && $WIPTER_PASSWORD ]] && return 0
   [[ $HONEYGAIN_EMAIL && $HONEYGAIN_PASSWORD ]] && return 0
@@ -1283,11 +1283,25 @@ start_containers() {
 
   # Starting ProxyBase container
   if [[ "$PROXYBASE_ACCOUNT_ID" ]]; then
-    if [ "$container_pulled" = false ]; then
-      sudo docker pull proxybase/proxybase:latest
+    if [ "$PROXYBASE_PROXY_MODE" = true ]; then
+      # Proxy mode: one container serves every proxy in the proxies file
+      if [ "$container_pulled" = false ]; then
+        if [ ! -f "$proxies_file" ]; then
+          echo -e "${RED}Proxies file $proxies_file does not exist. Exiting..${NOCOLOUR}"
+          exit 1
+        fi
+        sudo docker pull ghcr.io/proxybaseorg/proxy-cli:latest
+        # Device names are DEVICE_NAME_<line number>; comment and blank lines are skipped but still counted
+        docker_parameters=($LOGS_PARAM $DNS_VOLUME $MAX_MEMORY_PARAM $MEMORY_RESERVATION_PARAM $MEMORY_SWAP_PARAM $CPU_PARAM --ulimit nofile=1048576:1048576 -e ACCESS_TOKEN=$PROXYBASE_ACCOUNT_ID -e DEVICE_NAME=$DEVICE_NAME -e PROXY=/app/proxies.txt --mount type=bind,source=$PWD/$proxies_file,target=/app/proxies.txt,readonly ghcr.io/proxybaseorg/proxy-cli:latest)
+        execute_docker_command "ProxyBase" "proxybase$UNIQUE_ID$i" "${docker_parameters[@]}"
+      fi
+    else
+      if [ "$container_pulled" = false ]; then
+        sudo docker pull ghcr.io/proxybaseorg/peer-cli:latest
+      fi
+      docker_parameters=($LOGS_PARAM $DNS_VOLUME $MAX_MEMORY_PARAM $MEMORY_RESERVATION_PARAM $MEMORY_SWAP_PARAM $CPU_PARAM $NETWORK_TUN ghcr.io/proxybaseorg/peer-cli:latest $PROXYBASE_ACCOUNT_ID $DEVICE_NAME$i)
+      execute_docker_command "ProxyBase" "proxybase$UNIQUE_ID$i" "${docker_parameters[@]}"
     fi
-    docker_parameters=($LOGS_PARAM $DNS_VOLUME $MAX_MEMORY_PARAM $MEMORY_RESERVATION_PARAM $MEMORY_SWAP_PARAM $CPU_PARAM $NETWORK_TUN -e DEVICE_NAME=$DEVICE_NAME$i -e USER_ID=$PROXYBASE_ACCOUNT_ID proxybase/proxybase:latest)
-    execute_docker_command "ProxyBase" "proxybase$UNIQUE_ID$i" "${docker_parameters[@]}"
   else
     if [[ "$container_pulled" == false && "$ENABLE_LOGS" == true ]]; then
       echo -e "${RED}ProxyBase is not enabled. Ignoring ProxyBase..${NOCOLOUR}"
@@ -1801,11 +1815,18 @@ if [[ "$1" == "--start" ]]; then
     if [ -z "${i}" ]; then
       i=0;
     fi
-    if [[ $IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true ]] && ! is_tun_required; then
-      # IdlePay proxy mode is the only app. It reads every proxy itself,
-      # so no tun container is created per proxy line.
+    if [[ ($IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true) || ($PROXYBASE_ACCOUNT_ID && "$PROXYBASE_PROXY_MODE" = true) ]] && ! is_tun_required; then
+      # Only proxy-mode apps (IdlePay and/or ProxyBase) are enabled. Each reads
+      # every proxy itself, so no tun container is created per proxy line.
+      # The marker name is kept for compatibility; it covers every proxy-mode app.
       echo "IDLEPAY_PROXY_MODE_ONLY" >> $connection_state_file
-      echo -e "${GREEN}Only IdlePay proxy mode is enabled. Starting one IdlePay container for all proxies, without per-proxy tun containers..${NOCOLOUR}"
+      if [[ ($IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true) && ($PROXYBASE_ACCOUNT_ID && "$PROXYBASE_PROXY_MODE" = true) ]]; then
+        echo -e "${GREEN}Only IdlePay and ProxyBase proxy mode are enabled. Starting one container each for all proxies, without per-proxy tun containers..${NOCOLOUR}"
+      elif [[ $IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true ]]; then
+        echo -e "${GREEN}Only IdlePay proxy mode is enabled. Starting one IdlePay container for all proxies, without per-proxy tun containers..${NOCOLOUR}"
+      else
+        echo -e "${GREEN}Only ProxyBase proxy mode is enabled. Starting one ProxyBase container for all proxies, without per-proxy tun containers..${NOCOLOUR}"
+      fi
       # Skip if the IdlePay container was already started (e.g. with USE_DIRECT_CONNECTION)
       if [ "$container_pulled" = false ]; then
         i=`expr $i + 1`
