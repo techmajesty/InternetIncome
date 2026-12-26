@@ -96,6 +96,20 @@ if [[ $IDLEPAY_KEY && "$IDLEPAY_PROXY_MODE" = true ]]; then
   done
 fi
 
+# ProxyBase proxy mode: one container reads proxies.txt directly
+proxybase_proxy_container=""
+if [[ $PROXYBASE_ACCOUNT_ID && "$PROXYBASE_PROXY_MODE" = true ]]; then
+  for container in `cat $containers_file | grep ^proxybase`
+  do
+    if sudo docker inspect $container >/dev/null 2>&1; then
+      container_mounts=" `sudo docker inspect --format='{{range .Mounts}}{{.Destination}} {{end}}' $container` "
+      if [[ "$container_mounts" == *" /app/proxies.txt "* ]]; then
+        proxybase_proxy_container=$container
+      fi
+    fi
+  done
+fi
+
 if [[ $idlepay_proxy_container ]]; then
   # Never leave the temporary list behind, whichever way the script exits
   trap 'rm -f "$idlepay_new_proxies_file"' EXIT
@@ -106,16 +120,24 @@ if [[ $idlepay_proxy_container ]]; then
     echo "No http or socks5 proxies found in $proxies_file for IdlePay. Exiting.."
     exit 1
   fi
-  # Without tun containers, IdlePay proxy mode is the only app: update its list and restart only its container
-  if ! grep -q '^tun' $containers_file; then
+fi
+
+# Without tun containers, only proxy-mode apps run: update their proxies and restart only their containers
+if [[ $idlepay_proxy_container || $proxybase_proxy_container ]] && ! grep -q '^tun' $containers_file; then
+  if [[ $idlepay_proxy_container ]]; then
     echo "Updating IdlePay proxies"
     # Overwrite in place so the file mounted into the container keeps the same inode
     cat "$idlepay_new_proxies_file" > "$idlepay_proxies_file"
     rm -f "$idlepay_new_proxies_file"
     echo "Restarting IdlePay container"
     sudo docker restart $idlepay_proxy_container
-    exit 0
   fi
+  if [[ $proxybase_proxy_container ]]; then
+    # ProxyBase reads proxies.txt directly, so a restart loads the new list
+    echo "Restarting ProxyBase container"
+    sudo docker restart $proxybase_proxy_container
+  fi
+  exit 0
 fi
 
 # Get tun containers and stop other containers
